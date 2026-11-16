@@ -5,6 +5,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_task_wdt.h"
 #include "TCA9554PWR.h"
 #include "I2C_Driver.h"
 #include "ST7701S.h"
@@ -38,9 +39,18 @@ void app_main(void)
 
     screen_main_load();
 
+    /* Watch the UI loop itself: with CONFIG_ESP_TASK_WDT_PANIC=y a hung or
+     * deadlocked LVGL thread reboots the device (SSR pin resets low) instead
+     * of leaving a dead screen. */
+    esp_task_wdt_add(NULL);
+
     while (1)
     {
         lv_timer_handler();
-        vTaskDelay(pdMS_TO_TICKS(5));
+        esp_task_wdt_reset();
+        /* At least one tick: pdMS_TO_TICKS(5) is 0 at the 100 Hz tick rate,
+         * which never blocks and starves the idle task the watchdog checks. */
+        TickType_t d = pdMS_TO_TICKS(5);
+        vTaskDelay(d > 0 ? d : 1);
     }
 }

@@ -161,6 +161,7 @@ static void ssr_set(int on);
 #include "hx711.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -632,6 +633,59 @@ static void ssr_set(int on)
 #endif
 }
 
+/* ── SSR dead-man timer ─────────────────────────────────────────
+ * Every SSR-on period has a hard deadline enforced by a one-shot esp_timer.
+ * Its callback runs in the high-priority esp_timer task, so the motor is
+ * switched off on time even when the LVGL thread is stalled in a render or
+ * hung outright.  The LVGL timers that used to own the off-edge (pulse,
+ * purge, MAX_GRIND_MS) now only advance UI/state bookkeeping.
+ *
+ * Always energise through ssr_on_for() and de-energise through ssr_off();
+ * hx711_task is the one exception (it calls ssr_set(0) directly — a stale
+ * deadline firing afterwards only switches an already-off SSR off again). */
+#if !GRIND_DEMO_MODE
+static esp_timer_handle_t s_ssr_off_timer = NULL;
+/* Set by the deadline callback; cleared each time the SSR is energised. */
+static volatile bool s_ssr_expired = false;
+
+static void ssr_deadline_cb(void *arg)
+{
+    (void)arg;
+    gpio_set_level(GPIO_SSR, 0);
+    s_cutoff_armed = false;
+    s_ssr_expired = true;
+}
+#endif
+
+static void ssr_off(void)
+{
+#if !GRIND_DEMO_MODE
+    if (s_ssr_off_timer)
+        esp_timer_stop(s_ssr_off_timer); /* error if not running — fine */
+#endif
+    ssr_set(0);
+}
+
+/* Energise the SSR for at most `ms`.  Refuses to switch on if the deadline
+ * cannot be armed — the motor never runs without a guaranteed off-edge. */
+static void ssr_on_for(uint32_t ms)
+{
+#if !GRIND_DEMO_MODE
+    if (!s_ssr_off_timer)
+        return;
+    esp_timer_stop(s_ssr_off_timer);
+    s_ssr_expired = false;
+    if (esp_timer_start_once(s_ssr_off_timer, (uint64_t)ms * 1000ULL) != ESP_OK)
+    {
+        s_ssr_expired = true; /* callers see an immediately-ended on-period */
+        return;
+    }
+#else
+    (void)ms;
+#endif
+    ssr_set(1);
+}
+
 #if GRIND_DEMO_MODE
 /* Simple LCG — deterministic, zero stdlib dependency */
 static uint32_t s_rng = 0xDEADBEEFu;
@@ -649,7 +703,7 @@ static void pulse_done_cb(lv_timer_t *t)
 {
     (void)t;
     s_pulse_timer = NULL; /* auto-deleted (repeat_count = 1) */
-    ssr_set(0);
+    ssr_off(); /* normally already off — the esp_timer deadline fired first */
     s_pulse_attempts++;
     s_settle_ticks = 0; /* count-up; will wait for is_settled() or timeout */
 #if !GRIND_DEMO_MODE
@@ -701,7 +755,9 @@ static void settle_complete(void)
         pulse_ms = clampf(pulse_ms, (float)PULSE_MIN_MS, (float)PULSE_MAX_MS);
 
         s_state = GRIND_PULSING;
-        ssr_set(1);
+        /* The esp_timer deadline ends the pulse at exactly pulse_ms; the
+         * LVGL timer below only advances the state machine afterwards. */
+        ssr_on_for((uint32_t)pulse_ms);
         s_pulse_timer = lv_timer_create(pulse_done_cb, (uint32_t)pulse_ms, NULL);
         lv_timer_set_repeat_count(s_pulse_timer, 1);
     }
@@ -835,6 +891,7 @@ static void poll_cb(lv_timer_t *t)
     if (s_cutoff_pending)
     {
         s_cutoff_pending = false;
+        ssr_off(); /* already off; cancels the MAX_GRIND_MS deadline */
         s_pulse_flow_rate  = s_cutoff_flow;
         s_weight_at_cutoff = s_cutoff_weight;
         s_grind_ms = lv_tick_get() - s_grind_start_ms;
@@ -854,11 +911,11 @@ static void poll_cb(lv_timer_t *t)
 
     /* Safety backstop: sensor died mid-grind or runaway duration — cut the
      * SSR and end the shot.  Flagged as a manual stop so autotune skips it. */
-    if (!s_hx711_healthy ||
+    if (!s_hx711_healthy || s_ssr_expired ||
         lv_tick_get() - s_grind_start_ms > MAX_GRIND_MS)
     {
         s_cutoff_armed = false;
-        ssr_set(0);
+        ssr_off();
         s_result = s_weight;
         s_manual_stop = true;
         s_state = GRIND_DONE;
@@ -914,10 +971,12 @@ static void tare_done_cb(lv_timer_t *t)
 #endif
 
     s_state = GRIND_RUNNING;
-    ssr_set(1);
+    /* MAX_GRIND_MS is enforced by the esp_timer deadline, independent of
+     * this thread; poll_cb observes s_ssr_expired to end the shot. */
+    ssr_on_for(MAX_GRIND_MS);
 #if !GRIND_DEMO_MODE
     /* Arm the fast cutoff AFTER the SSR is energised, so a fire can never be
-     * undone by the ssr_set(1) above.  The initial threshold uses the
+     * undone by the ssr_on_for() above.  The initial threshold uses the
      * fallback coast; hx711_task refreshes it every block once flow data
      * exists.  For tiny targets this can be ≤ 0 — the cutoff then fires
      * almost immediately and the pulse path doses the shot up instead. */
@@ -951,6 +1010,13 @@ void grind_ctrl_init(void)
     gpio_reset_pin(GPIO_SSR);
     gpio_set_direction(GPIO_SSR, GPIO_MODE_OUTPUT);
     gpio_set_level(GPIO_SSR, 0);
+
+    /* Dead-man timer for every SSR-on period (see ssr_on_for). */
+    const esp_timer_create_args_t ssr_timer_args = {
+        .callback = ssr_deadline_cb,
+        .name = "ssr_off",
+    };
+    esp_timer_create(&ssr_timer_args, &s_ssr_off_timer);
 
     /* Start the 80 Hz HX711 reader on Core 0 */
     xTaskCreatePinnedToCore(hx711_task, "hx711", HX711_TASK_STACK,
@@ -1030,7 +1096,7 @@ void grind_ctrl_stop(void)
 
     /* Turn off SSR if it was on */
     if (s_state == GRIND_RUNNING || s_state == GRIND_PULSING)
-        ssr_set(0);
+        ssr_off();
 
     if (s_state == GRIND_RUNNING || s_state == GRIND_SETTLING || s_state == GRIND_PULSING)
     {
@@ -1047,7 +1113,7 @@ static void purge_stop_cb(lv_timer_t *t)
 {
     (void)t;
     s_purge_timer = NULL; /* auto-deleted by LVGL (repeat_count = 1) */
-    ssr_set(0);
+    ssr_off(); /* normally already off — the esp_timer deadline fired first */
     s_purging = false;
 }
 
@@ -1059,7 +1125,7 @@ void grind_ctrl_purge(void)
         return;
 
     s_purging = true;
-    ssr_set(1);
+    ssr_on_for(PURGE_DURATION_MS);
 
     s_purge_timer = lv_timer_create(purge_stop_cb, PURGE_DURATION_MS, NULL);
     lv_timer_set_repeat_count(s_purge_timer, 1);
