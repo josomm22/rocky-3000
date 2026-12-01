@@ -10,9 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **IMPORTANT — remind the user to consider bumping the version whenever code changes are made.**
 
-Version is defined in `src/version.h` (manual `APP_VERSION_MAJOR/MINOR/PATCH`). The firmware build overrides `APP_VERSION_STRING` with `git describe --tags` output. To release a new version:
-1. Bump the numbers in `src/version.h`
-2. Commit and tag: `git tag v1.x.x && git push --tags`
+Version is defined in `src/version.h` (manual `APP_VERSION_MAJOR/MINOR/PATCH`). The firmware build overrides `APP_VERSION_STRING` with `git describe --tags` output. To release a new version, bump the numbers in `src/version.h` and merge to `main` — **do not tag manually**. The Release workflow (`.github/workflows/release.yml`) runs on any `main` push that touches `src/version.h`: it creates the `vX.Y.Z` tag from `version.h` (skipped if it already exists), builds the firmware, and publishes a GitHub release with the `.bin` attached.
 
 ## Build Commands
 
