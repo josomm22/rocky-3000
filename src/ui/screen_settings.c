@@ -1,5 +1,5 @@
 /*
- * GBWUI — Settings screen (placeholder)
+ * GBWUI — Settings screen
  *
  * Full design per DESIGN.md §5.4:
  *   WiFi [>], Pre-stop offset stepper, Brightness slider,
@@ -15,6 +15,7 @@
 #include "screen_wifi.h"
 #include "screen_ota.h"
 #include "display_manager.h"
+#include "grind_controller.h"
 #include "version.h"
 
 /* ── Callbacks ──────────────────────────────────────────────── */
@@ -100,6 +101,99 @@ static void timeout_inc_cb(lv_event_t *e)
     update_timeout_label();
 }
 
+/* ── Purge duration stepper ─────────────────────────────────── */
+
+static lv_obj_t *s_purge_lbl = NULL; /* reset on each screen_settings_load() */
+
+static void update_purge_label(void)
+{
+    if (!s_purge_lbl)
+        return;
+    uint32_t ms = grind_ctrl_get_purge_ms();
+    char buf[12];
+    snprintf(buf, sizeof(buf), "%u.%u s", (unsigned)(ms / 1000),
+             (unsigned)((ms % 1000) / 100));
+    lv_label_set_text(s_purge_lbl, buf);
+}
+
+static void purge_dec_cb(lv_event_t *e)
+{
+    (void)e;
+    uint32_t ms = grind_ctrl_get_purge_ms();
+    if (ms > PURGE_MIN_MS)
+        grind_ctrl_set_purge_ms(ms - PURGE_STEP_MS);
+    update_purge_label();
+}
+
+static void purge_inc_cb(lv_event_t *e)
+{
+    (void)e;
+    grind_ctrl_set_purge_ms(grind_ctrl_get_purge_ms() + PURGE_STEP_MS);
+    update_purge_label();
+}
+
+/* ── Helper: [<] value [>] stepper button ───────────────────── */
+static void make_stepper_btn(lv_obj_t *row, const char *sym,
+                             lv_event_cb_t cb, int x_ofs)
+{
+    lv_obj_t *btn = lv_button_create(row);
+    lv_obj_set_size(btn, 36, 36);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, x_ofs, 0);
+    lv_obj_set_style_radius(btn, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(btn, COL_PRESET_BG, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(btn, COL_SURFACE, LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(btn, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, sym);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24,
+                               LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(lbl, COL_TEXT_DIM, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_center(lbl);
+}
+
+/* ── Helper: settings row with title + [<] value [>] stepper ── *
+ * Returns the value label so the caller can keep it updated. */
+static lv_obj_t *make_stepper_row(lv_obj_t *parent, const char *title,
+                                  lv_event_cb_t dec_cb, lv_event_cb_t inc_cb,
+                                  int y_ofs)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_size(row, 580, 62);
+    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, y_ofs);
+    lv_obj_set_style_bg_color(row, COL_SURFACE, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(row, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(row, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_left(row, 21, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_right(row, 21, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *lbl_title = lv_label_create(row);
+    lv_label_set_text(lbl_title, title);
+    lv_obj_set_style_text_font(lbl_title, &lv_font_montserrat_24,
+                               LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(lbl_title, COL_TEXT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_align(lbl_title, LV_ALIGN_LEFT_MID, 0, 0);
+
+    make_stepper_btn(row, LV_SYMBOL_LEFT, dec_cb, -120);
+
+    lv_obj_t *lbl_val = lv_label_create(row);
+    lv_obj_set_style_text_font(lbl_val, &lv_font_montserrat_24,
+                               LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(lbl_val, COL_ACCENT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_align(lbl_val, LV_ALIGN_RIGHT_MID, -54, 0);
+    lv_obj_set_width(lbl_val, 66);
+    lv_obj_set_style_text_align(lbl_val, LV_TEXT_ALIGN_CENTER,
+                                LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    make_stepper_btn(row, LV_SYMBOL_RIGHT, inc_cb, 0);
+    return lbl_val;
+}
+
 /* ── Helper: nav row with label + chevron ───────────────────── */
 static void make_nav_row(lv_obj_t *parent, const char *label,
                          lv_event_cb_t cb, int y_ofs)
@@ -140,7 +234,10 @@ void screen_settings_load(void)
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, COL_BG, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    /* Content runs past the 480 px screen height — scroll vertically. */
+    lv_obj_set_scroll_dir(scr, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_style_pad_bottom(scr, 16, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     /* ── Back button ────────────────────────────────────────── */
     lv_obj_t *btn_back = lv_button_create(scr);
@@ -227,71 +324,14 @@ void screen_settings_load(void)
         }
     }
 
-    lv_obj_t *row_to = lv_obj_create(scr);
-    lv_obj_set_size(row_to, 580, 62);
-    lv_obj_align(row_to, LV_ALIGN_TOP_MID, 0, 394);
-    lv_obj_set_style_bg_color(row_to, COL_SURFACE, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(row_to, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_radius(row_to, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(row_to, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_left(row_to, 21, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_right(row_to, 21, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_remove_flag(row_to, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *lbl_to_title = lv_label_create(row_to);
-    lv_label_set_text(lbl_to_title, LV_SYMBOL_POWER "  Sleep after");
-    lv_obj_set_style_text_font(lbl_to_title, &lv_font_montserrat_24,
-                               LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(lbl_to_title, COL_TEXT, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(lbl_to_title, LV_ALIGN_LEFT_MID, 0, 0);
-
-    /* [-] value [+] group at right */
-    lv_obj_t *btn_dec = lv_button_create(row_to);
-    lv_obj_set_size(btn_dec, 36, 36);
-    lv_obj_align(btn_dec, LV_ALIGN_RIGHT_MID, -120, 0);
-    lv_obj_set_style_radius(btn_dec, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(btn_dec, COL_PRESET_BG, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(btn_dec, COL_SURFACE, LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(btn_dec, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(btn_dec, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_shadow_width(btn_dec, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_all(btn_dec, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_event_cb(btn_dec, timeout_dec_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lbl_dec = lv_label_create(btn_dec);
-    lv_label_set_text(lbl_dec, LV_SYMBOL_LEFT);
-    lv_obj_set_style_text_font(lbl_dec, &lv_font_montserrat_24,
-                               LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(lbl_dec, COL_TEXT_DIM, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_center(lbl_dec);
-
-    lv_obj_t *lbl_val = lv_label_create(row_to);
-    lv_obj_set_style_text_font(lbl_val, &lv_font_montserrat_24,
-                               LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(lbl_val, COL_ACCENT, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(lbl_val, LV_ALIGN_RIGHT_MID, -54, 0);
-    lv_obj_set_width(lbl_val, 66);
-    lv_obj_set_style_text_align(lbl_val, LV_TEXT_ALIGN_CENTER,
-                                LV_PART_MAIN | LV_STATE_DEFAULT);
-    s_tctx.lbl = lbl_val;
+    s_tctx.lbl = make_stepper_row(scr, LV_SYMBOL_POWER "  Sleep after",
+                                  timeout_dec_cb, timeout_inc_cb, 394);
     update_timeout_label();
 
-    lv_obj_t *btn_inc = lv_button_create(row_to);
-    lv_obj_set_size(btn_inc, 36, 36);
-    lv_obj_align(btn_inc, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_obj_set_style_radius(btn_inc, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(btn_inc, COL_PRESET_BG, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(btn_inc, COL_SURFACE, LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(btn_inc, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(btn_inc, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_shadow_width(btn_inc, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_all(btn_inc, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_event_cb(btn_inc, timeout_inc_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lbl_inc = lv_label_create(btn_inc);
-    lv_label_set_text(lbl_inc, LV_SYMBOL_RIGHT);
-    lv_obj_set_style_text_font(lbl_inc, &lv_font_montserrat_24,
-                               LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(lbl_inc, COL_TEXT_DIM, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_center(lbl_inc);
+    /* ── Purge duration row ─────────────────────────────────── */
+    s_purge_lbl = make_stepper_row(scr, "Purge time",
+                                   purge_dec_cb, purge_inc_cb, 470);
+    update_purge_label();
 
     /* ── Version label ──────────────────────────────────────────── */
     lv_obj_t *lbl_ver = lv_label_create(scr);
@@ -299,7 +339,7 @@ void screen_settings_load(void)
     lv_obj_set_style_text_font(lbl_ver, &lv_font_montserrat_24,
                                LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_color(lbl_ver, COL_TEXT_DIM, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(lbl_ver, LV_ALIGN_BOTTOM_MID, 0, -16);
+    lv_obj_align(lbl_ver, LV_ALIGN_TOP_MID, 0, 550);
 
     lv_scr_load(scr);
 }

@@ -110,11 +110,20 @@ int grind_ctrl_get_pulse_count(void);
 void grind_ctrl_ack_done(void);
 
 /*
- * Purge: energise the SSR for PURGE_DURATION_MS then cut it automatically.
- * No-op if a grind or purge is already in progress.
+ * Purge: energise the SSR for the configured purge duration then cut it
+ * automatically. No-op if a grind or purge is already in progress.
  */
 void grind_ctrl_purge(void);
 bool grind_ctrl_is_purging(void);
+
+/* Purge duration (ms). User-adjustable from the settings screen and
+ * persisted to NVS. Clamped to [PURGE_MIN_MS, PURGE_MAX_MS]. */
+#define PURGE_DEFAULT_MS 2000
+#define PURGE_MIN_MS      500
+#define PURGE_MAX_MS     5000
+#define PURGE_STEP_MS     500
+uint32_t grind_ctrl_get_purge_ms(void);
+void     grind_ctrl_set_purge_ms(uint32_t ms);
 
 /*
  * HX711 health: true when the sensor has produced a fresh reading within the

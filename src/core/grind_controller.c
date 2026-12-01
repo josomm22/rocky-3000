@@ -41,6 +41,7 @@
 #define GRIND_KEY_MLAT  "mlat_ms"
 #define GRIND_KEY_CAL   "cal_factor"
 #define GRIND_KEY_AT_EN "at_enabled"
+#define GRIND_KEY_PURGE "purge_ms"
 
 static void save_settings(void);
 static void load_settings(void);
@@ -481,7 +482,7 @@ static lv_timer_t *s_pulse_timer = NULL;
 static lv_timer_t *s_tare_timer = NULL;
 
 /* Purge */
-#define PURGE_DURATION_MS 1500
+static uint32_t s_purge_ms = PURGE_DEFAULT_MS; /* user setting; persisted to NVS */
 static bool s_purging = false;
 static lv_timer_t *s_purge_timer = NULL;
 
@@ -490,6 +491,11 @@ static lv_timer_t *s_purge_timer = NULL;
 static float clampf(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static uint32_t clamp_purge_ms(uint32_t ms)
+{
+    return ms < PURGE_MIN_MS ? PURGE_MIN_MS : (ms > PURGE_MAX_MS ? PURGE_MAX_MS : ms);
 }
 
 /* ── NVS persistence helpers ────────────────────────────────────
@@ -520,6 +526,10 @@ static void load_settings(void)
     if (nvs_get_u8(h, GRIND_KEY_AT_EN, &en) == ESP_OK) {
         s_autotune_enabled = (en != 0);
     }
+    uint32_t purge;
+    if (nvs_get_u32(h, GRIND_KEY_PURGE, &purge) == ESP_OK) {
+        s_purge_ms = clamp_purge_ms(purge);
+    }
     nvs_close(h);
 }
 
@@ -539,6 +549,7 @@ static void save_settings(void)
     f = s_cal_factor;         memcpy(&bits, &f, sizeof(bits));
     nvs_set_u32(h, GRIND_KEY_CAL,  bits);
     nvs_set_u8(h, GRIND_KEY_AT_EN, s_autotune_enabled ? 1 : 0);
+    nvs_set_u32(h, GRIND_KEY_PURGE, s_purge_ms);
 
     nvs_commit(h);
     nvs_close(h);
@@ -1061,11 +1072,19 @@ void grind_ctrl_purge(void)
     s_purging = true;
     ssr_set(1);
 
-    s_purge_timer = lv_timer_create(purge_stop_cb, PURGE_DURATION_MS, NULL);
+    s_purge_timer = lv_timer_create(purge_stop_cb, s_purge_ms, NULL);
     lv_timer_set_repeat_count(s_purge_timer, 1);
 }
 
 bool grind_ctrl_is_purging(void) { return s_purging; }
+
+uint32_t grind_ctrl_get_purge_ms(void) { return s_purge_ms; }
+
+void grind_ctrl_set_purge_ms(uint32_t ms)
+{
+    s_purge_ms = clamp_purge_ms(ms);
+    save_settings();
+}
 
 grind_state_t grind_ctrl_get_state(void) { return s_state; }
 float grind_ctrl_get_weight(void) { return s_weight; }
